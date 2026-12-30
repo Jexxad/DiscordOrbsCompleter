@@ -117,7 +117,7 @@ class GameFaker:
         target = Path(target)
         if target.exists() and not self._is_ours(target):
             raise FakeError(
-                f"{target} already exists and wasn't made by orbshacker. "
+                f"{target} already exists and wasn't made by {config.APP_NAME}. "
                 "Refusing to overwrite it."
             )
 

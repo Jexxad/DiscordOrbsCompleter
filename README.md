@@ -1,14 +1,14 @@
 <div align="center">
 <img src="assets/orbshacker.png" width="96"/>
 
-# orbshacker
+# Discord Orbs Completer
 
 Finish Discord Orb quests without installing the game. Windows only.
 </div>
 
 ## How it works
 
-Discord detects games by their process name. orbshacker runs a tiny countdown window (~11 MB RAM) named after the game's process, such as `TslGame.exe`, so Discord counts you as playing.
+Discord detects games by their process name. Discord Orbs Completer runs a tiny countdown window (~11 MB RAM) named after the game's process, such as `TslGame.exe`, so Discord counts you as playing.
 
 ## Features
 
@@ -38,7 +38,7 @@ Discord detects games by their process name. orbshacker runs a tiny countdown wi
 
 ## Run
 
-Download `orbshacker.exe` from [Releases](../../releases). Each release has a `.sha256` file you can check the download against.
+Download `DiscordOrbsCompleter.exe` from [Releases](../../releases). Each release has a `.sha256` file you can check the download against.
 
 From source (Python 3.10+):
 
@@ -51,7 +51,7 @@ python orbshacker.py
 
 ```bash
 pip install -r requirements.txt pyinstaller
-python build.py        # → dist/orbshacker.exe
+python build.py        # → dist/DiscordOrbsCompleter.exe
 ```
 
 Building the small Rust fake needs Rust and MSVC. Without them, each fake is a full copy of the app (~50 MB RAM). Pushing a `vX.Y.Z` tag builds the exe with GitHub Actions and publishes a release.

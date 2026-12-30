@@ -229,7 +229,7 @@ class App:
         self.db: DiscordGamesDB | None = None
         self.q: queue.Queue = queue.Queue()
 
-        root.title("orbshacker")
+        root.title(config.APP_NAME)
         root.configure(bg=BG)
         root.geometry(f"{self.px(1040)}x{self.px(680)}")
         root.minsize(self.px(820), self.px(520))
@@ -374,7 +374,7 @@ class App:
         # header
         head = tk.Frame(r, bg=BG)
         head.grid(row=0, column=0, sticky="ew", padx=self.px(24), pady=(self.px(16), 0))
-        tk.Label(head, text="orbshacker", bg=BG, fg=TEXT, font=self.f_word).pack(side="left")
+        tk.Label(head, text=config.APP_NAME, bg=BG, fg=TEXT, font=self.f_word).pack(side="left")
         tk.Label(head, text=f"v{config.VERSION}", bg=BG, fg=FAINT, font=self.f_mono_small
                  ).pack(side="left", padx=(self.px(8), 0), pady=(self.px(3), 0))
         self.db_retry = Btn(head, self, "Retry", self.load_db, kind="quiet", font=self.f_small)
@@ -803,7 +803,7 @@ class App:
 
     def _fav_export(self):
         p = filedialog.asksaveasfilename(title="Export favorites", defaultextension=".json",
-                                         initialfile="orbshacker-favorites.json",
+                                         initialfile="orbs-favorites.json",
                                          filetypes=[("JSON", "*.json")])
         if not p:
             return
@@ -1072,7 +1072,7 @@ class App:
                lambda v: self._apply(auto_delete=v),
                "Removes the exe, its folder and any Steam manifest it created."
                ).pack(fill="x", pady=(self.px(14), 0))
-        Toggle(f, self, "Stop running fakes when orbshacker closes", s.stop_on_exit,
+        Toggle(f, self, f"Stop running fakes when {config.APP_NAME} closes", s.stop_on_exit,
                lambda v: self._apply(stop_on_exit=v),
                "Off: fakes keep counting down after you close this window."
                ).pack(fill="x", pady=(self.px(14), 0))
@@ -1081,7 +1081,7 @@ class App:
         foot.pack(fill="x", side="bottom")
         tk.Label(foot, text=f"Settings file  {config.settings_path()}", bg=BG, fg=FAINT,
                  font=self.f_mono_small, anchor="w").pack(fill="x")
-        tk.Label(foot, text=f"orbshacker {config.VERSION} · {config.DEVELOPER} · GPL-3.0 · "
+        tk.Label(foot, text=f"{config.APP_NAME} {config.VERSION} · {config.DEVELOPER} · GPL-3.0 · "
                             "use at your own risk, this breaks Discord's ToS",
                  bg=BG, fg=FAINT, font=self.f_small, anchor="w").pack(fill="x", pady=(self.px(4), 0))
 

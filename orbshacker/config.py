@@ -17,6 +17,7 @@ from pathlib import Path
 from . import _version as _build_version
 from .path_utils import sanitize_relative_path
 
+APP_NAME = "Discord Orbs Completer"
 VERSION = str(getattr(_build_version, "VERSION", "0.0.0"))
 DEVELOPER = "Strykey / Daniel Pires / Pannenkoekisus"
 

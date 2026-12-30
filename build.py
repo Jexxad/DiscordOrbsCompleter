@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-build.py – build dist/orbshacker.exe with PyInstaller.
+build.py – build dist/DiscordOrbsCompleter.exe with PyInstaller.
 
 1. Takes the version from the latest v* git tag (falls back to the current
    value in orbshacker/_version.py).
@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+config_name = "DiscordOrbsCompleter"  # exe name; no spaces (GitHub renames spaces in release assets)
 
 
 def git_version() -> str | None:
@@ -37,13 +38,13 @@ def main() -> None:
     try:
         subprocess.run(["cargo", "build", "--release"], check=True, cwd=ROOT / "fake")
     except (OSError, subprocess.CalledProcessError):
-        print("[!] Rust fake didn't build; fakes will be full copies of orbshacker.exe (~50 MB RAM each).")
+        print("[!] Rust fake didn't build; fakes will be full copies of the app exe (~50 MB RAM each).")
     extra = ["--add-data", f"{fake};."] if fake.is_file() else []
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm", "--clean", "--onefile", "--noconsole",
-        "--name", "orbshacker",
+        "--name", config_name,
         "--icon", str(ROOT / "assets" / "orbshacker.ico"),
         "--add-data", f"{ROOT / 'assets' / 'orbshacker.ico'};assets",
         "--exclude-module", "pytest",
@@ -55,7 +56,7 @@ def main() -> None:
         subprocess.run(cmd, check=True, cwd=ROOT)
     except subprocess.CalledProcessError as e:
         sys.exit(e.returncode)
-    print(f"\n[OK] {ROOT / 'dist' / 'orbshacker.exe'}")
+    print(f"\n[OK] {ROOT / 'dist' / (config_name + '.exe')}")
 
 
 if __name__ == "__main__":
