@@ -62,4 +62,4 @@ Using this breaks Discord's Terms of Service and can get your account banned. Fo
 
 ## Credits
 
-Original project by **Strykey**, **Daniel Pires** and **Pannenkoekisus**.
+Based on [strykey/orbshacker](https://github.com/strykey/orbshacker), the original project by **Strykey**, **Daniel Pires** and **Pannenkoekisus**.
