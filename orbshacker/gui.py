@@ -16,7 +16,7 @@ import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog, ttk
 
-from . import config
+from . import config, draw
 from .config import Settings
 from .discord_db import DiscordGamesDB, fetch_steam_top, fetch_trending
 from .errors import OrbshackerError
@@ -33,8 +33,9 @@ LINE_HI = "#3a3d44"
 HOVER   = "#17181b"
 SEL     = "#212328"
 TEXT    = "#e8e8e6"
-MUTED   = "#8b8e95"
-FAINT   = "#55585f"
+MUTED   = "#a3a6ad"
+FAINT   = "#85888f"  # still 4.5:1 on RAISED
+OFF     = "#5c5f66"  # disabled controls only
 ACCENT  = "#9fe870"
 DANGER  = "#ff7a6b"
 WARN    = "#e8c46a"
@@ -79,25 +80,40 @@ def _pick(families: set[str], *names: str) -> str:
 
 # ── widgets ───────────────────────────────────────────────────────────────────
 
+def _focusable(w: tk.Label, action) -> None:
+    """Let a label be reached with Tab and pressed with Space or Enter."""
+    w.config(takefocus=1, highlightthickness=2, highlightbackground=w.cget("bg"))
+    # Tk ignores highlightcolor for labels on Windows, so colour the ring by hand.
+    w.bind("<FocusIn>", lambda e: w.config(highlightbackground=ACCENT))
+    w.bind("<FocusOut>", lambda e: w.config(highlightbackground=w.cget("bg")))
+    for key in ("<space>", "<Return>"):
+        w.bind(key, lambda e: action())
+
+
 class Btn(tk.Label):
-    """Flat label-button. kinds: primary, ghost, quiet."""
+    """Flat label-button. kinds: primary, ghost, quiet, chip, chip_on."""
 
     STYLES = {
         "primary": (TEXT, BG, "#ffffff", BG),
         "ghost":   (RAISED, TEXT, LINE, TEXT),
         "quiet":   (None, MUTED, None, TEXT),
+        "chip":    (RAISED, MUTED, LINE, TEXT),
+        "chip_on": (LINE_HI, TEXT, LINE_HI, TEXT),
     }
+    PAD = {"primary": (14, 6), "ghost": (14, 6), "quiet": (6, 6), "chip": (6, 2), "chip_on": (6, 2)}
 
-    def __init__(self, parent, app: "App", text: str, command=None, kind="ghost", font=None, **kw):
+    def __init__(self, parent, app: "App", text: str, command=None, kind="ghost", font=None, icon=None, **kw):
         self.app = app
         self.kind = kind
         self.command = command
+        self.icon = icon
         self.enabled = True
-        bg, fg, _, _ = self.STYLES[kind]
         self._parent_bg = parent.cget("bg")
-        super().__init__(parent, text=text, bg=bg or self._parent_bg, fg=fg,
-                         font=font or app.f_ui_semi, cursor="hand2",
-                         padx=app.px(14 if kind != "quiet" else 6), pady=app.px(6), **kw)
+        padx, pady = self.PAD[kind]
+        super().__init__(parent, text=text, font=font or app.f_ui_semi, cursor="hand2", compound="left",
+                         padx=app.px(padx), pady=app.px(pady), **kw)
+        _focusable(self, self._press)
+        self._leave()
         self.bind("<Enter>", self._enter)
         self.bind("<Leave>", self._leave)
         self.bind("<ButtonRelease-1>", self._click)
@@ -105,28 +121,34 @@ class Btn(tk.Label):
     def _colors(self, hover: bool):
         bg, fg, hbg, hfg = self.STYLES[self.kind]
         if not self.enabled:
-            return (bg or self._parent_bg) if self.kind != "primary" else RAISED, FAINT
+            return (bg or self._parent_bg) if self.kind != "primary" else RAISED, OFF
         if hover:
             return hbg or self._parent_bg, hfg
         return bg or self._parent_bg, fg
 
+    def _paint(self, hover: bool):
+        bg, fg = self._colors(hover)
+        self.config(bg=bg, fg=fg, highlightbackground=ACCENT if self.focus_get() is self else bg)
+        if self.icon:
+            self.config(image=self.app.icon(self.icon, fg, bg))
+
     def _enter(self, _e=None):
-        bg, fg = self._colors(True)
-        self.config(bg=bg, fg=fg)
+        self._paint(True)
 
     def _leave(self, _e=None):
-        bg, fg = self._colors(False)
-        self.config(bg=bg, fg=fg)
+        self._paint(False)
+
+    def _press(self):
+        if self.enabled and self.command:
+            self.command()
 
     def _click(self, e):
-        if not self.enabled or not self.command:
-            return
         if 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height():
-            self.command()
+            self._press()
 
     def set_enabled(self, on: bool):
         self.enabled = on
-        self.config(cursor="hand2" if on else "arrow")
+        self.config(cursor="hand2" if on else "arrow", takefocus=int(on))
         self._leave()
 
 
@@ -144,11 +166,11 @@ class Field(tk.Frame):
                               insertbackground=TEXT, insertwidth=1, relief="flat", bd=0,
                               highlightthickness=0, font=font, selectbackground=LINE_HI,
                               selectforeground=TEXT, width=width or 20)
-        self.entry.pack(fill="x", padx=app.px(10), pady=app.px(7))
+        self.entry.pack(fill="x", padx=app.px(12), pady=app.px(7))
         self.ph = tk.Label(inner, text=placeholder, bg=RAISED, fg=FAINT, font=font, cursor="xterm")
         self.ph.bind("<Button-1>", lambda e: self.entry.focus_set())
         self.var.trace_add("write", lambda *_: self._sync())
-        self.entry.bind("<FocusIn>", lambda e: self.config(bg=LINE_HI))
+        self.entry.bind("<FocusIn>", lambda e: self.config(bg=MUTED))
         self.entry.bind("<FocusOut>", lambda e: self.config(bg=LINE))
         self.after(1, self._sync)
 
@@ -171,30 +193,24 @@ class Toggle(tk.Frame):
         self.app = app
         self.value = value
         self.on_change = on_change
-        w, h = app.px(30), app.px(16)
-        self.c = tk.Canvas(self, width=w, height=h, bg=self.cget("bg"), highlightthickness=0, cursor="hand2")
-        self.c.grid(row=0, column=0, rowspan=2, sticky="n", pady=(app.px(2), 0))
-        lbl = tk.Label(self, text=text, bg=self.cget("bg"), fg=TEXT, font=app.f_ui, cursor="hand2")
+        bg = self.cget("bg")
+        self.c = tk.Label(self, bg=bg, cursor="hand2")
+        self.c.grid(row=0, column=0, sticky="w")
+        lbl = tk.Label(self, text=text, bg=bg, fg=TEXT, font=app.f_ui, cursor="hand2")
         lbl.grid(row=0, column=1, sticky="w", padx=(app.px(12), 0))
         if hint:
-            tk.Label(self, text=hint, bg=self.cget("bg"), fg=MUTED, font=app.f_small,
-                     justify="left").grid(row=1, column=1, sticky="w", padx=(app.px(12), 0))
+            tk.Label(self, text=hint, bg=bg, fg=MUTED, font=app.f_small,
+                     justify="left").grid(row=1, column=1, sticky="w", padx=(app.px(12), 0), pady=(app.px(4), 0))
         for wdg in (self.c, lbl):
             wdg.bind("<Button-1>", self._flip)
+        _focusable(self.c, self._flip)
         self._draw()
 
     def _draw(self):
-        c = self.c
-        c.delete("all")
-        w, h = int(c.cget("width")), int(c.cget("height"))
-        r = h / 2
-        col = ACCENT if self.value else LINE_HI
-        c.create_oval(0, 0, h, h, fill=col, width=0)
-        c.create_oval(w - h, 0, w, h, fill=col, width=0)
-        c.create_rectangle(r, 0, w - r, h, fill=col, width=0)
-        pad = self.app.px(3)
-        x = w - h if self.value else 0
-        c.create_oval(x + pad, pad, x + h - pad, h - pad, fill=BG if self.value else TEXT, width=0)
+        w, h = self.app.px(32), self.app.px(18)
+        track, knob = (TEXT, BG) if self.value else (LINE_HI, MUTED)
+        self.c.config(image=self.app.image(("toggle", self.value), w, h, self.cget("bg"),
+                                           lambda: draw.toggle(w, h, self.value, track, knob)))
 
     def _flip(self, _e=None):
         self.value = not self.value
@@ -209,6 +225,9 @@ class App:
         _set_dpi_aware()
         self.root = root = tk.Tk()
         root.withdraw()
+        for opt in ("padX", "padY", "borderWidth"):  # text lines up with boxes
+            root.option_add(f"*Label.{opt}", 0)
+        self._images: dict[tuple, tk.PhotoImage] = {}
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
 
         fam = set(tkfont.families())
@@ -254,6 +273,20 @@ class App:
     def px(self, v: float) -> int:
         return int(round(v * self.scale))
 
+    # ── images ────────────────────────────────────────────────────────────────
+    def image(self, key: tuple, w: int, h: int, bg: str, layers) -> tk.PhotoImage:
+        """Draw once, then reuse. *layers* is called only on a miss."""
+        key = (*key, w, h, bg)
+        if key not in self._images:
+            img = tk.PhotoImage(master=self.root, width=w, height=h)
+            img.put(draw.raster(w, h, bg, layers()))
+            self._images[key] = img
+        return self._images[key]
+
+    def icon(self, name: str, color: str, bg: str) -> tk.PhotoImage:
+        s = self.px(16)
+        return self.image((name, color), s, s, bg, lambda: draw.icon(name, s, color))
+
     # ── threading ─────────────────────────────────────────────────────────────
     def bg(self, fn, ok=None, err=None):
         def run():
@@ -280,16 +313,17 @@ class App:
         s = ttk.Style(self.root)
         s.theme_use("clam")
         s.configure("Orb.Treeview", background=BG, fieldbackground=BG, foreground=TEXT,
-                    rowheight=self.px(30), borderwidth=0, relief="flat", font=self.f_ui)
+                    rowheight=self.px(32), borderwidth=0, relief="flat", font=self.f_ui)
         s.map("Orb.Treeview", background=[("selected", SEL)], foreground=[("selected", TEXT)])
         s.configure("Orb.Treeview.Heading", background=BG, foreground=FAINT, relief="flat",
-                    borderwidth=0, font=self.f_small, padding=(self.px(2), self.px(6)))
+                    borderwidth=0, font=self.f_small, padding=(self.px(12), self.px(8)))
+        s.configure("Orb.Treeview.Cell", padding=(self.px(12), 0))
         s.map("Orb.Treeview.Heading", background=[("active", BG)], foreground=[("active", MUTED)])
         s.layout("Orb.Treeview", [("Orb.Treeview.treearea", {"sticky": "nswe"})])
         s.layout("Orb.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
             ("Treeitem.text", {"side": "left", "sticky": ""})]})])
         s.configure("Orb.Vertical.TScrollbar", troughcolor=BG, background=LINE, bordercolor=BG,
-                    lightcolor=LINE, darkcolor=LINE, arrowsize=self.px(6), gripcount=0, relief="flat")
+                    lightcolor=LINE, darkcolor=LINE, arrowsize=self.px(6), gripcount=0, gripsize=0, relief="flat")
         s.map("Orb.Vertical.TScrollbar", background=[("active", LINE_HI)])
         s.layout("Orb.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
             ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
@@ -300,12 +334,11 @@ class App:
         tree = ttk.Treeview(wrap, style="Orb.Treeview", columns=[c[0] for c in columns],
                             show="headings", selectmode=selectmode)
         for cid, title, width, stretch in columns:
-            tree.heading(cid, text=title.upper(), anchor="w")
+            tree.heading(cid, text=title, anchor="w")
             tree.column(cid, width=self.px(width), stretch=stretch, anchor="w")
         sb = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview, style="Orb.Vertical.TScrollbar")
-        tree.configure(yscrollcommand=sb.set)
         tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+        tree.configure(yscrollcommand=self._autohide(sb, tree))
         tree.tag_configure("hover", background=HOVER)
         tree.tag_configure("mono", font=self.f_mono)
         state = {"iid": None}
@@ -358,6 +391,56 @@ class App:
         tree.empty = tk.Label(wrap, text="", bg=BG, fg=FAINT, font=self.f_ui, justify="center")
         return tree
 
+    def _autohide(self, sb: ttk.Scrollbar, view):
+        """yscrollcommand that shows *sb* only while *view* overflows."""
+        def update(lo, hi):
+            sb.set(lo, hi)
+            if float(lo) <= 0 and float(hi) >= 1:
+                sb.pack_forget()
+            elif not sb.winfo_manager():
+                sb.pack(side="right", fill="y", padx=(self.px(4), 0), before=view)
+        return update
+
+    def _scroller(self, parent: tk.Frame) -> tk.Frame:
+        """A frame filling *parent* that scrolls when its content is taller.
+
+        Call its .fit() after adding or removing content.
+        """
+        cv = tk.Canvas(parent, bg=parent.cget("bg"), highlightthickness=0, bd=0)
+        cv.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(parent, orient="vertical", command=cv.yview, style="Orb.Vertical.TScrollbar")
+        cv.configure(yscrollcommand=self._autohide(sb, cv))
+        inner = tk.Frame(cv, bg=parent.cget("bg"))
+        win = cv.create_window(0, 0, window=inner, anchor="nw")
+
+        def fit(_e=None):
+            # A frame keeps its old requested height once its last child is gone.
+            need = inner.winfo_reqheight() if inner.winfo_children() else 0
+            h = max(need, cv.winfo_height())
+            cv.itemconfigure(win, width=cv.winfo_width(), height=h)
+            cv.configure(scrollregion=(0, 0, 0, h))
+
+        def inside(w, top) -> bool:
+            return (str(w) + ".").startswith(str(top) + ".")
+
+        def wheel(e):
+            under = self.root.winfo_containing(e.x_root, e.y_root)
+            if under is not None and inside(under, parent) and cv.yview() != (0.0, 1.0):
+                cv.yview_scroll(-3 if e.delta > 0 else 3, "units")
+
+        def reveal(e):  # keep a control reached with Tab in view
+            if not inside(e.widget, inner):
+                return
+            y, h = e.widget.winfo_rooty() - cv.winfo_rooty(), e.widget.winfo_height()
+            if y < 0 or y + h > cv.winfo_height():
+                cv.yview_moveto((y + cv.canvasy(0) - self.px(24)) / max(1, inner.winfo_height()))
+
+        cv.bind("<Configure>", fit)
+        self.root.bind_all("<MouseWheel>", wheel, add="+")
+        self.root.bind_all("<FocusIn>", reveal, add="+")
+        inner.fit = fit
+        return inner
+
     def _tree_empty(self, tree, text: str | None):
         if text:
             tree.empty.config(text=text)
@@ -376,27 +459,28 @@ class App:
         head.grid(row=0, column=0, sticky="ew", padx=self.px(24), pady=(self.px(16), 0))
         tk.Label(head, text=config.APP_NAME, bg=BG, fg=TEXT, font=self.f_word).pack(side="left")
         tk.Label(head, text=f"v{config.VERSION}", bg=BG, fg=FAINT, font=self.f_mono_small
-                 ).pack(side="left", padx=(self.px(8), 0), pady=(self.px(3), 0))
+                 ).pack(side="left", padx=(self.px(8), 0), pady=(self.px(4), 0))
         self.db_retry = Btn(head, self, "Retry", self.load_db, kind="quiet", font=self.f_small)
         self.db_label = tk.Label(head, text="", bg=BG, fg=MUTED, font=self.f_small)
         self.db_label.pack(side="right")
-        self.db_dot = tk.Canvas(head, width=self.px(8), height=self.px(8), bg=BG, highlightthickness=0)
+        self.db_dot = tk.Label(head, bg=BG)
         self.db_dot.pack(side="right", padx=(0, self.px(8)))
 
         # nav
         nav = tk.Frame(r, bg=BG)
-        nav.grid(row=1, column=0, sticky="ew", pady=(self.px(14), 0))
+        nav.grid(row=1, column=0, sticky="ew", pady=(self.px(16), 0))
         tabs = tk.Frame(nav, bg=BG)
-        tabs.pack(fill="x", padx=self.px(24))
+        tabs.pack(fill="x", padx=self.px(24) - 2)  # 2 = focus ring
         tk.Frame(nav, bg=LINE, height=1).pack(fill="x")
         self.tabs: dict[str, tuple[tk.Label, tk.Frame]] = {}
         for i, name in enumerate(("Library", "Favorites", "Steam", "Manual", "Settings")):
             col = tk.Frame(tabs, bg=BG)
-            col.pack(side="left", padx=(0, self.px(22)))
+            col.pack(side="left", padx=(0, self.px(24) - 4))
             lbl = tk.Label(col, text=name, bg=BG, fg=MUTED, font=self.f_ui_semi, cursor="hand2")
             lbl.pack(pady=(0, self.px(8)))
-            bar = tk.Frame(col, bg=BG, height=2)
-            bar.pack(fill="x")
+            bar = tk.Frame(col, bg=BG, height=self.px(2))
+            bar.pack(fill="x", padx=2)
+            _focusable(lbl, lambda n=name: self.show(n))
             lbl.bind("<Button-1>", lambda e, n=name: self.show(n))
             lbl.bind("<Enter>", lambda e, l=lbl, n=name: l.config(fg=TEXT))
             lbl.bind("<Leave>", lambda e, l=lbl, n=name: l.config(fg=TEXT if self.page == n else MUTED))
@@ -422,7 +506,7 @@ class App:
         for name, builder in (("Library", self._build_library), ("Favorites", self._build_favorites), ("Steam", self._build_steam),
                               ("Manual", self._build_manual), ("Settings", self._build_settings)):
             f = tk.Frame(main, bg=BG)
-            f.grid(row=0, column=0, sticky="nsew", padx=self.px(24), pady=(self.px(18), self.px(16)))
+            f.grid(row=0, column=0, sticky="nsew", padx=self.px(24), pady=(self.px(20), self.px(16)))
             builder(f)
             self.pages[name] = f
         self._build_side(side)
@@ -432,11 +516,11 @@ class App:
         bar = tk.Frame(r, bg=SIDE)
         bar.grid(row=4, column=0, sticky="ew")
         self.status_lbl = tk.Label(bar, text="", bg=SIDE, fg=MUTED, font=self.f_small, anchor="w")
-        self.status_lbl.pack(side="left", padx=self.px(24), pady=self.px(6))
+        self.status_lbl.pack(side="left", padx=self.px(24), pady=self.px(8))
         self.discord_lbl = tk.Label(bar, text="Discord", bg=SIDE, fg=FAINT, font=self.f_small)
         self.discord_lbl.pack(side="right", padx=(0, self.px(24)))
-        self.discord_dot = tk.Canvas(bar, width=self.px(7), height=self.px(7), bg=SIDE, highlightthickness=0)
-        self.discord_dot.pack(side="right", padx=(0, self.px(7)))
+        self.discord_dot = tk.Label(bar, bg=SIDE)
+        self.discord_dot.pack(side="right", padx=(0, self.px(8)))
 
         self.page = ""
         self.show("Library")
@@ -455,35 +539,30 @@ class App:
     def status(self, text: str, color: str = MUTED):
         self.status_lbl.config(text=text, fg=color)
 
-    @staticmethod
-    def _dot(canvas: tk.Canvas, color: str):
-        canvas.delete("all")
-        s = int(canvas.cget("width"))
-        canvas.create_oval(0, 0, s - 1, s - 1, fill=color, width=0)
+    def _dot(self, label: tk.Label, color: str):
+        s = self.px(8)
+        label.config(image=self.image(("dot", color), s, s, label.cget("bg"),
+                                      lambda: [(draw.disc(s / 2, s / 2, s / 2 - 0.5), color)]))
 
     def _section(self, parent, text: str):
-        return tk.Label(parent, text=text.upper(), bg=parent.cget("bg"), fg=FAINT, font=self.f_small, anchor="w")
+        return tk.Label(parent, text=text, bg=parent.cget("bg"), fg=FAINT, font=self.f_small, anchor="w")
 
     # ── library ───────────────────────────────────────────────────────────────
     def _build_library(self, f: tk.Frame):
         top = tk.Frame(f, bg=BG)
         top.pack(fill="x")
-        self.lib_search = Field(top, self, "Search by name or alias — PUBG, LoL, Valorant")
+        self.lib_search = Field(top, self, "Search by name or alias, like PUBG or LoL")
         self.lib_search.pack(side="left", fill="x", expand=True)
-        self.lib_count = tk.Label(top, text="", bg=BG, fg=FAINT, font=self.f_small, cursor="hand2")
-        self.lib_count.pack(side="right", padx=(self.px(14), 0))
-        self.lib_count.bind("<Button-1>", lambda e: self._chart_toggle())
-        self.lib_count.bind("<Enter>", lambda e: self.lib_count.config(fg=TEXT))
-        self.lib_count.bind("<Leave>", lambda e: self.lib_count.config(fg=FAINT))
+        self.lib_count = Btn(top, self, "", self._chart_toggle, kind="quiet", font=self.f_small, icon="swap")
         self.lib_search.var.trace_add("write", lambda *_: self._lib_debounce())
         self.lib_search.entry.bind("<Down>", lambda e: self._focus_first(self.lib_tree))
         self.lib_search.entry.bind("<Return>", lambda e: self._focus_first(self.lib_tree))
         self.lib_search.entry.bind("<Escape>", lambda e: self.lib_search.set(""))
 
         self.lib_detail = tk.Frame(f, bg=BG)
-        self.lib_detail.pack(fill="x", side="bottom", pady=(self.px(14), 0))
+        self.lib_detail.pack(fill="x", side="bottom", pady=(self.px(16), 0))
         mid = tk.Frame(f, bg=BG)
-        mid.pack(fill="both", expand=True, pady=(self.px(14), 0))
+        mid.pack(fill="both", expand=True, pady=(self.px(16), 0))
         self.lib_tree = self._tree(mid, [("name", "Game", 300, True), ("exe", "Process", 240, False)], "extended")
         self.lib_tree.bind("<<TreeviewSelect>>", lambda e: self._lib_select(), add="+")
         self.lib_tree.bind("<Double-1>", lambda e: self._lib_start())
@@ -522,20 +601,24 @@ class App:
             self.lib_sel = []
             self._render_lib_detail()
         q = self.lib_search.get().strip()
-        label = "Trending on Discord  ⇄" if self.chart == "Discord" else "Most played on Steam  ⇄"
-        self.lib_count.config(text="" if q or not self.trending else label)
+        if q or not self.trending:
+            self.lib_count.pack_forget()
+        else:
+            self.lib_count.config(text="Trending on Discord" if self.chart == "Discord" else "Most played on Steam")
+            self.lib_count._leave()
+            self.lib_count.pack(side="right", padx=(self.px(8), 0))
         if not q and not self.trending:
             self.lib_results = []
-            self._tree_empty(tree, "Type to search the games Discord can detect.")
+            self._tree_empty(tree, "Type to search the games Discord can detect")
             return
         self.lib_results = self.db.search_games(q) if q else self.trending
         if not self.lib_results:
-            self._tree_empty(tree, f"Nothing matches “{q}”.\nTry an abbreviation, or use Manual.")
+            self._tree_empty(tree, f"Nothing matches “{q}”.\nTry an abbreviation, or use Manual")
             return
         self._tree_empty(tree, None)
         for i, g in enumerate(self.lib_results):
             exe = self.db.get_win32_executable(g) or (self.db.get_all_executables(g) or ["—"])[0]
-            tree.insert("", "end", iid=str(i), values=("  " + g.get("name", "?"), exe.split("/")[-1]))
+            tree.insert("", "end", iid=str(i), values=(g.get("name", "?"), exe.split("/")[-1]))
 
     def _lib_select(self):
         sel = self.lib_tree.selection()
@@ -553,53 +636,49 @@ class App:
 
     def _render_lib_detail(self):
         d = self.lib_detail
+        if str(self.root.focus_get() or "").startswith(str(d) + "."):
+            self.lib_tree.focus_set()  # the focused button is about to be destroyed
         for w in d.winfo_children():
             w.destroy()
-        tk.Frame(d, bg=LINE, height=1).pack(fill="x", pady=(0, self.px(14)))
+        tk.Frame(d, bg=LINE, height=1).pack(fill="x", pady=(0, self.px(16)))
         if len(self.lib_sel) > 1:
             row = tk.Frame(d, bg=BG)
             row.pack(fill="x")
             tk.Label(row, text=f"{len(self.lib_sel)} games selected", bg=BG, fg=TEXT, font=self.f_title,
                      anchor="w").pack(side="left")
             Btn(row, self, "Start all", self._lib_start, kind="primary").pack(side="right")
-            Btn(row, self, "☆ Favorite all", self._lib_fav_many, kind="quiet").pack(side="right", padx=(0, self.px(10)))
+            Btn(row, self, "Favorite all", self._lib_fav_many, kind="quiet", icon="star").pack(side="right", padx=(0, self.px(8)))
             tk.Label(d, text="Each uses its main process. Games with no Windows process are skipped.",
                      bg=BG, fg=FAINT, font=self.f_small, anchor="w").pack(fill="x", pady=(self.px(8), 0))
             return
         g = self.lib_game
         if not g:
-            tk.Label(d, text="Select a game to see the process it will fake.", bg=BG, fg=FAINT,
+            tk.Label(d, text="Select a game to see the process it will fake", bg=BG, fg=FAINT,
                      font=self.f_ui, anchor="w").pack(fill="x", pady=(0, self.px(4)))
             return
         row = tk.Frame(d, bg=BG)
         row.pack(fill="x")
-        tk.Label(row, text=g.get("name", "?"), bg=BG, fg=TEXT, font=self.f_title, anchor="w"
-                 ).pack(side="left")
         start = Btn(row, self, "Start", self._lib_start, kind="primary")
         start.pack(side="right")
         if self.lib_exe:
             fav = self._is_fav(g.get("name", ""), self.lib_exe)
-            Btn(row, self, "★ Favorited" if fav else "☆ Favorite", self._lib_toggle_fav, kind="quiet"
-                ).pack(side="right", padx=(0, self.px(10)))
+            Btn(row, self, "Favorited" if fav else "Favorite", self._lib_toggle_fav, kind="quiet",
+                icon="star-full" if fav else "star"
+                ).pack(side="right", padx=(0, self.px(8)))
+        tk.Label(row, text=g.get("name", "?"), bg=BG, fg=TEXT, font=self.f_title, anchor="w"
+                 ).pack(side="left", fill="x", expand=True)
         exes = self.db.get_all_executables(g) if self.db else []
         if not exes:
             start.set_enabled(False)
             tk.Label(d, text="Discord lists no Windows process for this game. Use Manual instead.",
-                     bg=BG, fg=WARN, font=self.f_small, anchor="w").pack(fill="x", pady=(self.px(6), 0))
+                     bg=BG, fg=WARN, font=self.f_small, anchor="w").pack(fill="x", pady=(self.px(8), 0))
             return
         chips = tk.Frame(d, bg=BG)
-        chips.pack(fill="x", pady=(self.px(10), 0))
+        chips.pack(fill="x", pady=(self.px(8), 0))
         shown = exes[:4]
         for e in shown:
-            on = e == self.lib_exe
-            c = tk.Label(chips, text=e, font=self.f_mono_small, cursor="hand2",
-                         bg=TEXT if on else RAISED, fg=BG if on else MUTED,
-                         padx=self.px(8), pady=self.px(3))
-            c.pack(side="left", padx=(0, self.px(6)))
-            c.bind("<Button-1>", lambda ev, e=e: self._lib_pick_exe(e))
-            if not on:
-                c.bind("<Enter>", lambda ev, c=c: c.config(fg=TEXT))
-                c.bind("<Leave>", lambda ev, c=c: c.config(fg=MUTED))
+            Btn(chips, self, e, lambda e=e: self._lib_pick_exe(e), font=self.f_mono_small,
+                kind="chip_on" if e == self.lib_exe else "chip").pack(side="left", padx=(0, self.px(8)))
         if len(exes) > len(shown):
             tk.Label(chips, text=f"+{len(exes) - len(shown)}", bg=BG, fg=FAINT, font=self.f_small
                      ).pack(side="left")
@@ -622,7 +701,7 @@ class App:
     def _lib_fav_many(self):
         new = [{"name": n, "exe": e} for n, e in self._lib_picks()]
         self._set_favs(self.settings.favorites + [f for f in new if f not in self.settings.favorites])
-        self.status(f"Added {len(new)} games to favorites.")
+        self.status(f"Added {len(new)} games to favorites")
 
     def _start_many(self, pairs: list[tuple[str, str]]):
         running = {s.exe_path for s in self.faker.sessions if s.running}
@@ -659,20 +738,20 @@ class App:
 
     def _build_favorites(self, f: tk.Frame):
         bar = tk.Frame(f, bg=BG)
-        bar.pack(fill="x", side="bottom", pady=(self.px(14), 0))
-        tk.Frame(bar, bg=LINE, height=1).pack(fill="x", pady=(0, self.px(14)))
+        bar.pack(fill="x", side="bottom", pady=(self.px(16), 0))
+        tk.Frame(bar, bg=LINE, height=1).pack(fill="x", pady=(0, self.px(16)))
         self.fav_start = Btn(bar, self, "Start", self._fav_start, kind="primary")
         self.fav_start.pack(side="right")
         self.fav_remove = Btn(bar, self, "Remove", self._fav_remove)
-        self.fav_remove.pack(side="right", padx=(0, self.px(10)))
+        self.fav_remove.pack(side="right", padx=(0, self.px(8)))
         self.fav_all = Btn(bar, self, "Start all", self._fav_start_all)
         self.fav_all.pack(side="left")
         self.fav_play = Btn(bar, self, "Play in order", self._fav_play)
-        self.fav_play.pack(side="left", padx=(self.px(10), 0))
+        self.fav_play.pack(side="left", padx=(self.px(8), 0))
         self.playlist: list = []
         self.playlist_session: FakeSession | None = None
         self.playlist_run = 0  # bumped on start/stop so stale callbacks are ignored
-        Btn(bar, self, "Import", self._fav_import, kind="quiet").pack(side="left", padx=(self.px(10), 0))
+        Btn(bar, self, "Import", self._fav_import, kind="quiet").pack(side="left", padx=(self.px(8), 0))
         self.fav_export = Btn(bar, self, "Export", self._fav_export, kind="quiet")
         self.fav_export.pack(side="left")
         self.fav_shuffle = Btn(bar, self, "Shuffle", self._fav_shuffle, kind="quiet")
@@ -693,9 +772,9 @@ class App:
         t = self.fav_tree
         t.delete(*t.get_children())
         for i, fav in enumerate(self.settings.favorites):
-            t.insert("", "end", iid=str(i), values=("  " + fav["name"], fav["exe"]))
+            t.insert("", "end", iid=str(i), values=(fav["name"], fav["exe"]))
         self._tree_empty(t, None if self.settings.favorites else
-                         "No favorites yet.\nSelect a game in Library and press ☆ Favorite.")
+                         "No favorites yet.\nSelect a game in Library and press Favorite")
         self._fav_buttons()
 
     def _fav_selected(self):
@@ -723,7 +802,7 @@ class App:
 
     def _fav_play(self):
         if self.playlist_active:
-            self._playlist_end("Playlist stopped.", stop_current=True)
+            self._playlist_end("Playlist stopped", stop_current=True)
             return
         self.playlist_run += 1
         self.playlist = list(self.settings.favorites)
@@ -743,7 +822,7 @@ class App:
 
     def _playlist_next(self):
         if not self.playlist:
-            self._playlist_end("Playlist finished.")
+            self._playlist_end("Playlist finished")
             return
         total = len(self.settings.favorites)
         fav = self.playlist.pop(0)
@@ -764,7 +843,7 @@ class App:
             self._playlist_starting = False
             self.playlist_session = s
             self._render_side()
-            self.status(f"Playlist {pos}/{total}: {fav['name']} for {s.minutes} min.")
+            self.status(f"Playlist {pos}/{total}: {fav['name']} for {s.minutes} min")
 
         def fail(e):
             if run == self.playlist_run:
@@ -799,7 +878,7 @@ class App:
         favs = list(self.settings.favorites)
         random.shuffle(favs)
         self._set_favs(favs)
-        self.status("Favorites shuffled.")
+        self.status("Favorites shuffled")
 
     def _fav_export(self):
         p = filedialog.asksaveasfilename(title="Export favorites", defaultextension=".json",
@@ -809,7 +888,7 @@ class App:
             return
         try:
             Path(p).write_text(json.dumps({"favorites": self.settings.favorites}, indent=2), encoding="utf-8")
-            self.status(f"Exported {len(self.settings.favorites)} favorites to {p}.")
+            self.status(f"Exported {len(self.settings.favorites)} favorites to {p}")
         except OSError as e:
             self.status(f"Couldn't export: {e}", DANGER)
 
@@ -829,7 +908,7 @@ class App:
         favs = list(self.settings.favorites)
         added = [f for f in new if f not in favs]
         self._set_favs(favs + added)
-        self.status(f"Imported {len(added)} new favorite{'s' * (len(added) != 1)}.")
+        self.status(f"Imported {len(added)} new favorite{'s' * (len(added) != 1)}")
 
     def _fav_remove(self):
         sel = self._fav_selected()
@@ -849,16 +928,16 @@ class App:
 
         top = tk.Frame(f, bg=BG)
         top.pack(fill="x", pady=(self.px(12), 0))
-        self.st_search = Field(top, self, "Search the Steam store — add “Demo” for demos")
+        self.st_search = Field(top, self, "Search the Steam store, add “Demo” for demos")
         self.st_search.pack(side="left", fill="x", expand=True)
         self.st_btn = Btn(top, self, "Search", self._steam_search)
-        self.st_btn.pack(side="right", padx=(self.px(10), 0))
+        self.st_btn.pack(side="right", padx=(self.px(8), 0))
         self.st_search.entry.bind("<Return>", lambda e: self._steam_search())
 
         self.st_detail = tk.Frame(f, bg=BG)
-        self.st_detail.pack(fill="x", side="bottom", pady=(self.px(14), 0))
+        self.st_detail.pack(fill="x", side="bottom", pady=(self.px(16), 0))
         mid = tk.Frame(f, bg=BG)
-        mid.pack(fill="both", expand=True, pady=(self.px(14), 0))
+        mid.pack(fill="both", expand=True, pady=(self.px(16), 0))
         self.st_tree = self._tree(mid, [("name", "Title", 380, True), ("appid", "App ID", 110, False)])
         self.st_tree.bind("<<TreeviewSelect>>", lambda e: self._steam_select(), add="+")
         self._tree_empty(self.st_tree, "For quests that also check Steam for a download.\n"
@@ -900,10 +979,10 @@ class App:
             self.st_results = items
             t = self.st_tree
             t.delete(*t.get_children())
-            self._tree_empty(t, None if items else f"Steam returned nothing for “{q}”.")
+            self._tree_empty(t, None if items else f"Steam returned nothing for “{q}”")
             for i, it in enumerate(items):
-                t.insert("", "end", iid=str(i), values=("  " + it["name"], it["id"]))
-            self.status(f"{len(items)} result{'s' * (len(items) != 1)} from Steam.")
+                t.insert("", "end", iid=str(i), values=(it["name"], it["id"]))
+            self.status(f"{len(items)} result{'s' * (len(items) != 1)} from Steam")
 
         def fail(e):
             self.st_btn.set_enabled(True)
@@ -932,7 +1011,7 @@ class App:
                                 "executable": sanitize_relative_path(item["name"] + ".exe"),
                                 "depot_id": None}
                 self._render_steam_detail()
-                self.status(f"Couldn't fetch app info ({e}). Using a guess — check the executable.", WARN)
+                self.status(f"Couldn't fetch app info ({e}). Using a guess, check the executable", WARN)
 
         self.bg(lambda: steam.fetch_steam_app_info(appid), done, fail)
 
@@ -940,17 +1019,17 @@ class App:
         d = self.st_detail
         for w in d.winfo_children():
             w.destroy()
-        tk.Frame(d, bg=LINE, height=1).pack(fill="x", pady=(0, self.px(14)))
+        tk.Frame(d, bg=LINE, height=1).pack(fill="x", pady=(0, self.px(16)))
         if not self.st_item:
-            tk.Label(d, text="Pick the exact app the quest names — demos have their own App ID.",
+            tk.Label(d, text="Pick the exact app the quest names, demos have their own App ID",
                      bg=BG, fg=FAINT, font=self.f_ui, anchor="w").pack(fill="x", pady=(0, self.px(4)))
             return
         row = tk.Frame(d, bg=BG)
         row.pack(fill="x")
-        tk.Label(row, text=self.st_item["name"], bg=BG, fg=TEXT, font=self.f_title, anchor="w"
-                 ).pack(side="left")
         start = Btn(row, self, "Start", self._steam_start, kind="primary")
         start.pack(side="right")
+        tk.Label(row, text=self.st_item["name"], bg=BG, fg=TEXT, font=self.f_title, anchor="w"
+                 ).pack(side="left", fill="x", expand=True)
         if loading or not self.st_info:
             start.set_enabled(False)
             tk.Label(d, text="Reading app info…", bg=BG, fg=FAINT, font=self.f_small, anchor="w"
@@ -960,17 +1039,17 @@ class App:
             start.set_enabled(False)
 
         grid = tk.Frame(d, bg=BG)
-        grid.pack(fill="x", pady=(self.px(10), 0))
+        grid.pack(fill="x", pady=(self.px(8), 0))
         grid.grid_columnconfigure(1, weight=1)
         info = self.st_info
-        self._section(grid, "Executable").grid(row=0, column=0, sticky="w", pady=self.px(3))
+        self._section(grid, "Executable").grid(row=0, column=0, sticky="w", pady=self.px(4))
         self.st_exe = Field(grid, self, "Game.exe", mono=True)
         self.st_exe.set(info["executable"])
-        self.st_exe.grid(row=0, column=1, sticky="ew", padx=(self.px(16), 0), pady=self.px(3))
-        self._section(grid, "Install dir").grid(row=1, column=0, sticky="w", pady=self.px(3))
+        self.st_exe.grid(row=0, column=1, sticky="ew", padx=(self.px(16), 0), pady=self.px(4))
+        self._section(grid, "Install folder").grid(row=1, column=0, sticky="w", pady=self.px(4))
         tk.Label(grid, text=info["installdir"], bg=BG, fg=MUTED, font=self.f_mono_small, anchor="w"
                  ).grid(row=1, column=1, sticky="w", padx=(self.px(16), 0))
-        self._section(grid, "Manifest").grid(row=2, column=0, sticky="w", pady=self.px(3))
+        self._section(grid, "Manifest").grid(row=2, column=0, sticky="w", pady=self.px(4))
         mp = steam.manifest_path(self.steam_path, self.st_item["id"]) if self.steam_path else "Set your Steam folder first"
         tk.Label(grid, text=str(mp), bg=BG, fg=MUTED, font=self.f_mono_small, anchor="w"
                  ).grid(row=2, column=1, sticky="w", padx=(self.px(16), 0))
@@ -1006,12 +1085,12 @@ class App:
 
     # ── manual ────────────────────────────────────────────────────────────────
     def _build_manual(self, f: tk.Frame):
-        self._section(f, "Process name").pack(fill="x")
+        self._section(f, "Process name").pack(fill="x", pady=(self.px(8), 0))
         row = tk.Frame(f, bg=BG)
         row.pack(fill="x", pady=(self.px(8), 0))
         self.man_field = Field(row, self, "TslGame.exe", mono=True)
         self.man_field.pack(side="left", fill="x", expand=True)
-        Btn(row, self, "Start", self._man_start, kind="primary").pack(side="right", padx=(self.px(10), 0))
+        Btn(row, self, "Start", self._man_start, kind="primary").pack(side="right", padx=(self.px(8), 0))
         self.man_field.entry.bind("<Return>", lambda e: self._man_start())
         self.man_path = tk.Label(f, text="", bg=BG, fg=FAINT, font=self.f_mono_small, anchor="w")
         self.man_path.pack(fill="x", pady=(self.px(8), 0))
@@ -1020,10 +1099,10 @@ class App:
 
         tk.Label(f, text=(
             "Use this when a game isn't in Discord's list, or when you already know the\n"
-            "process name the quest wants. It must match exactly, including subfolders —\n"
-            "for example  Binaries/Win64/Game-Win64-Shipping.exe."),
+            "process name the quest wants. It must match exactly, including subfolders,\n"
+            "for example Binaries/Win64/Game-Win64-Shipping.exe."),
             bg=BG, fg=MUTED, font=self.f_ui, justify="left", anchor="w"
-        ).pack(fill="x", pady=(self.px(28), 0))
+        ).pack(fill="x", pady=(self.px(24), 0))
 
     def _man_preview(self):
         name = self.man_field.get().strip()
@@ -1040,57 +1119,58 @@ class App:
     # ── settings ──────────────────────────────────────────────────────────────
     def _build_settings(self, f: tk.Frame):
         s = self.settings
-        self._section(f, "Output folder").pack(fill="x")
+        f = self._scroller(f)
+        self._section(f, "Output folder").pack(fill="x", pady=(self.px(8), 0))
         row = tk.Frame(f, bg=BG)
         row.pack(fill="x", pady=(self.px(8), 0))
         self.set_folder = Field(row, self, "", mono=True)
         self.set_folder.set(str(s.chosen_folder))
         self.set_folder.pack(side="left", fill="x", expand=True)
-        Btn(row, self, "Browse", self._set_browse).pack(side="right", padx=(self.px(10), 0))
+        Btn(row, self, "Browse", self._set_browse).pack(side="right", padx=(self.px(8), 0))
         self.set_folder.entry.bind("<FocusOut>", lambda e: self._apply_folder())
         self.set_folder.entry.bind("<Return>", lambda e: self._apply_folder())
-        tk.Label(f, text=f"Fakes go in a {config.FAKE_EXE_DIR} folder inside it.", bg=BG, fg=FAINT,
-                 font=self.f_small, anchor="w").pack(fill="x", pady=(self.px(6), 0))
+        tk.Label(f, text=f"Fakes go in a {config.FAKE_EXE_DIR} folder inside it", bg=BG, fg=FAINT,
+                 font=self.f_small, anchor="w").pack(fill="x", pady=(self.px(8), 0))
 
-        self._section(f, "Timer").pack(fill="x", pady=(self.px(26), 0))
+        self._section(f, "Timer").pack(fill="x", pady=(self.px(24), 0))
         row = tk.Frame(f, bg=BG)
         row.pack(fill="x", pady=(self.px(8), 0))
         self.set_minutes = Field(row, self, "15", mono=True, width=5)
         self.set_minutes.set(str(s.timer_minutes))
         self.set_minutes.pack(side="left")
-        tk.Label(row, text="minutes — most quests need 15", bg=BG, fg=MUTED, font=self.f_ui
-                 ).pack(side="left", padx=(self.px(10), 0))
+        tk.Label(row, text="minutes, most quests need 15", bg=BG, fg=MUTED, font=self.f_ui
+                 ).pack(side="left", padx=(self.px(8), 0))
         self.set_minutes.entry.bind("<FocusOut>", lambda e: self._apply_minutes())
         self.set_minutes.entry.bind("<Return>", lambda e: self._apply_minutes())
 
-        self._section(f, "Cleanup").pack(fill="x", pady=(self.px(26), 0))
+        self._section(f, "Cleanup").pack(fill="x", pady=(self.px(24), 0))
         Toggle(f, self, "Auto-Close", s.auto_close,
                lambda v: self._apply(auto_close=v),
-               "Off: the fake keeps running after the timer ends until you close or stop it."
-               ).pack(fill="x", pady=(self.px(10), 0))
+               "Off: the fake keeps running after the timer ends until you close or stop it"
+               ).pack(fill="x", pady=(self.px(8), 0))
         Toggle(f, self, "Delete fakes when they close", s.auto_delete,
                lambda v: self._apply(auto_delete=v),
-               "Removes the exe, its folder and any Steam manifest it created."
-               ).pack(fill="x", pady=(self.px(14), 0))
+               "Removes the exe, its folder and any Steam manifest it created"
+               ).pack(fill="x", pady=(self.px(16), 0))
         Toggle(f, self, f"Stop running fakes when {config.APP_NAME} closes", s.stop_on_exit,
                lambda v: self._apply(stop_on_exit=v),
-               "Off: fakes keep counting down after you close this window."
-               ).pack(fill="x", pady=(self.px(14), 0))
+               "Off: fakes keep counting down after you close this window"
+               ).pack(fill="x", pady=(self.px(16), 0))
 
         foot = tk.Frame(f, bg=BG)
-        foot.pack(fill="x", side="bottom")
+        foot.pack(fill="x", side="bottom", pady=(self.px(24), 0))
         tk.Label(foot, text=f"Settings file  {config.settings_path()}", bg=BG, fg=FAINT,
                  font=self.f_mono_small, anchor="w").pack(fill="x")
-        tk.Label(foot, text=f"{config.APP_NAME} {config.VERSION} · {config.DEVELOPER} · GPL-3.0 · "
-                            "use at your own risk, this breaks Discord's ToS",
-                 bg=BG, fg=FAINT, font=self.f_small, anchor="w").pack(fill="x", pady=(self.px(4), 0))
+        tk.Label(foot, text=f"{config.APP_NAME} {config.VERSION} · {config.DEVELOPER} · GPL-3.0\n"
+                            "Use at your own risk, this breaks Discord's terms",
+                 bg=BG, fg=FAINT, font=self.f_small, justify="left", anchor="w").pack(fill="x", pady=(self.px(4), 0))
 
     def _apply(self, **changes):
         for k, v in changes.items():
             setattr(self.settings, k, v)
         try:
             config.save_settings(self.settings)
-            self.status("Settings saved.")
+            self.status("Settings saved")
         except OSError as e:
             self.status(f"Couldn't save settings: {e}", DANGER)
         self._render_lib_detail()
@@ -1107,7 +1187,7 @@ class App:
         raw = self.set_folder.get().strip()
         p = Path(raw).expanduser() if raw else None
         if not p or not p.is_absolute() or not p.is_dir():
-            self.status("Output folder must be an existing absolute path.", DANGER)
+            self.status("Output folder must be an existing absolute path", DANGER)
             self.set_folder.set(str(self.settings.chosen_folder))
             return
         if p != self.settings.chosen_folder:
@@ -1119,7 +1199,7 @@ class App:
         except ValueError:
             m = -1
         if not config.TIMER_MIN <= m <= config.TIMER_MAX:
-            self.status(f"Timer must be {config.TIMER_MIN}–{config.TIMER_MAX} minutes.", DANGER)
+            self.status(f"Timer must be {config.TIMER_MIN}–{config.TIMER_MAX} minutes", DANGER)
             self.set_minutes.set(str(self.settings.timer_minutes))
             return
         if m != self.settings.timer_minutes:
@@ -1128,30 +1208,17 @@ class App:
     # ── running sidebar ───────────────────────────────────────────────────────
     def _build_side(self, side: tk.Frame):
         head = tk.Frame(side, bg=SIDE)
-        head.pack(fill="x", padx=self.px(20), pady=(self.px(18), self.px(10)))
+        head.pack(fill="x", padx=(self.px(20), self.px(12)), pady=(self.px(20), self.px(8)))
         self._section(head, "Running").pack(side="left")
         self.run_count = tk.Label(head, text="0", bg=SIDE, fg=FAINT, font=self.f_mono_small)
         self.run_count.pack(side="left", padx=(self.px(8), 0))
         self.stop_all_btn = Btn(head, self, "Stop all", self._stop_all, kind="quiet", font=self.f_small)
-        # Rows live in a frame inside a canvas so a long list can scroll with the mouse wheel.
-        cv = tk.Canvas(side, bg=SIDE, highlightthickness=0, bd=0)
-        cv.pack(fill="both", expand=True)
-        self.run_list = tk.Frame(cv, bg=SIDE)
-        win = cv.create_window(0, 0, window=self.run_list, anchor="nw")
-        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
-        def resized(e):
-            cv.configure(scrollregion=(0, 0, 0, e.height))
-            if e.height <= cv.winfo_height():
-                cv.yview_moveto(0)
-        self.run_list.bind("<Configure>", resized)
-
-        def wheel(e):
-            under = self.root.winfo_containing(e.x_root, e.y_root)
-            if under is not None and (str(under) + ".").startswith(str(side) + ".") \
-                    and self.run_list.winfo_height() > cv.winfo_height():
-                cv.yview_scroll(-3 if e.delta > 0 else 3, "units")
-        self.root.bind_all("<MouseWheel>", wheel, add="+")
-        self.run_empty = tk.Label(side, text="Nothing running.\nStart a game and it shows up here.",
+        head.pack_propagate(False)  # same height with and without the button
+        head.config(height=self.stop_all_btn.winfo_reqheight())
+        body = tk.Frame(side, bg=SIDE)
+        body.pack(fill="both", expand=True)
+        self.run_list = self._scroller(body)
+        self.run_empty = tk.Label(body, text="Nothing running\nStart a game and it shows up here",
                                   bg=SIDE, fg=FAINT, font=self.f_small, justify="left", anchor="nw")
         self.run_rows: dict[int, dict] = {}
         self._render_side()
@@ -1159,7 +1226,8 @@ class App:
     def _render_side(self):
         sessions = list(self.faker.sessions)
         ids = [s.id for s in sessions]
-        if ids != list(self.run_rows):
+        changed = ids != list(self.run_rows)
+        if changed:
             for w in self.run_list.winfo_children():
                 w.destroy()
             self.run_rows = {}
@@ -1170,55 +1238,54 @@ class App:
             self.run_empty.place_forget()
             self.stop_all_btn.pack(side="right")
         else:
-            self.run_empty.place(x=self.px(20), y=self.px(52))
+            self.run_empty.place(x=self.px(20), y=self.px(8))
             self.stop_all_btn.pack_forget()
         for s in sessions:
             row = self.run_rows[s.id]
             rem = s.remaining
             m, sec = divmod(rem, 60)
             done = rem == 0
-            row["time"].config(text="done" if done else f"{m:02d}:{sec:02d}", fg=ACCENT if done else MUTED)
-            bar: tk.Canvas = row["bar"]
-            w = bar.winfo_width()
-            frac = 1 - rem / max(1, s.minutes * 60)
-            bar.coords(row["fill"], 0, 0, int(w * frac), 2)
+            row["time"].config(text="Done" if done else f"{m:02d}:{sec:02d} left", fg=ACCENT if done else TEXT)
+            # 120 steps: few enough to cache, fine enough to look continuous.
+            step = 120 - 120 * rem // max(1, s.minutes * 60)
+            z = self.px(44)
+            row["ring"].config(image=self.image(("orbit", step), z, z, SIDE,
+                                                lambda: draw.orbit(z, step / 120, LINE_HI, TEXT, ACCENT)))
+        if changed:
+            self.root.update_idletasks()  # settle row heights first
+            self.run_list.fit()
 
     def _side_row(self, s: FakeSession) -> dict:
         f = tk.Frame(self.run_list, bg=SIDE)
-        f.pack(fill="x", padx=self.px(20), pady=(0, self.px(14)))
-        top = tk.Frame(f, bg=SIDE)
-        top.pack(fill="x")
-        dot = tk.Canvas(top, width=self.px(7), height=self.px(7), bg=SIDE, highlightthickness=0)
-        dot.pack(side="left", padx=(0, self.px(8)))
-        self._dot(dot, ACCENT)
-        tk.Label(top, text=s.exe_path.name, bg=SIDE, fg=TEXT, font=self.f_mono_small, anchor="w"
-                 ).pack(side="left")
-        x = Btn(top, self, "✕", lambda s=s: self._stop(s), kind="quiet", font=self.f_small)
-        x.config(padx=self.px(4), pady=0)
-        x.pack(side="right")
-        mid = tk.Frame(f, bg=SIDE)
-        mid.pack(fill="x", pady=(self.px(2), self.px(6)))
-        label = s.label if len(s.label) <= 28 else s.label[:27] + "…"
-        tk.Label(mid, text=label, bg=SIDE, fg=FAINT, font=self.f_small, anchor="w"
-                 ).pack(side="left", padx=(self.px(15), 0))
-        t = tk.Label(mid, text="", bg=SIDE, fg=MUTED, font=self.f_mono_small)
-        t.pack(side="right")
-        bar = tk.Canvas(f, height=2, bg=LINE, highlightthickness=0, bd=0)
-        bar.pack(fill="x", padx=(self.px(15), 0))
-        fill = bar.create_rectangle(0, 0, 0, 2, fill=ACCENT, width=0)
-        return {"time": t, "bar": bar, "fill": fill}
+        f.pack(fill="x", padx=(self.px(20), self.px(16)), pady=(0, self.px(20)))
+        ring = tk.Label(f, bg=SIDE)
+        ring.pack(side="left", padx=(0, self.px(8)))
+        x = Btn(f, self, "", lambda s=s: self._stop(s), kind="quiet", icon="close")
+        x.config(pady=self.px(2))
+        x.pack(side="right", anchor="n")
+        text = tk.Frame(f, bg=SIDE)
+        text.pack(side="left", fill="x", expand=True)
+
+        def short(t: str) -> str:
+            return t if len(t) <= 24 else t[:23] + "…"
+        tk.Label(text, text=short(s.label), bg=SIDE, fg=TEXT, font=self.f_ui_semi, anchor="w").pack(fill="x")
+        t = tk.Label(text, bg=SIDE, font=self.f_mono_small, anchor="w")
+        t.pack(fill="x", pady=(self.px(4), 0))
+        tk.Label(text, text=short(s.exe_path.name), bg=SIDE, fg=FAINT, font=self.f_mono_small, anchor="w"
+                 ).pack(fill="x", pady=(self.px(4), 0))
+        return {"time": t, "ring": ring}
 
     def _stop(self, s: FakeSession):
         left = self.faker.stop(s, delete=True)
         self._render_side()
         if left:
-            self.status(f"Stopped {s.exe_path.name}, but couldn't delete {left[0]}.", WARN)
+            self.status(f"Stopped {s.exe_path.name}, but couldn't delete {left[0]}", WARN)
         else:
-            self.status(f"Stopped {s.exe_path.name} and removed its files.")
+            self.status(f"Stopped {s.exe_path.name} and removed its files")
 
     def _stop_all(self):
         if self.playlist_active:
-            self._playlist_end("Playlist stopped.")
+            self._playlist_end("Playlist stopped")
         n = len(self.faker.sessions)
         left = self.faker.stop_all(delete=True)
         self._render_side()
@@ -1242,7 +1309,7 @@ class App:
     # ── starting fakes ────────────────────────────────────────────────────────
     def _already_running(self, target: Path) -> bool:
         if any(s.exe_path == target and s.running for s in self.faker.sessions):
-            self.status(f"{target.name} is already running.", WARN)
+            self.status(f"{target.name} is already running", WARN)
             return True
         return False
 
@@ -1267,8 +1334,8 @@ class App:
 
     def _started(self, s: FakeSession):
         self._render_side()
-        hint = "" if self._discord_up else " Discord isn't running, so it won't see it yet."
-        self.status(f"{s.exe_path.name} is running — {s.minutes} min.{hint}",
+        hint = "" if self._discord_up else ". Discord isn't running, so it won't see it yet."
+        self.status(f"{s.exe_path.name} is running for {s.minutes} min{hint}",
                     TEXT if not hint else WARN)
 
     def _failed(self, e: Exception):
@@ -1308,11 +1375,12 @@ class App:
     def load_db(self):
         self.db_retry.pack_forget()
         self._dot(self.db_dot, WARN)
+        self.db_dot.pack(side="right", padx=(0, self.px(8)))
         self.db_label.config(text="loading games…")
 
         def ok(db: DiscordGamesDB):
             self.db = db
-            self._dot(self.db_dot, ACCENT)
+            self.db_dot.pack_forget()
             self.db_label.config(text=f"{len(db.games):,} games · {db.source}")
             self._lib_search()
             self.bg(fetch_trending, self._trending_loaded, lambda e: None)  # optional; library works without it
@@ -1341,9 +1409,9 @@ class App:
 
         def done(up: bool):
             self._discord_up = up
-            self._dot(self.discord_dot, ACCENT if up else FAINT)
+            self._dot(self.discord_dot, MUTED if up else WARN)
             self.discord_lbl.config(text="Discord running" if up else "Discord not running",
-                                    fg=MUTED if up else FAINT)
+                                    fg=MUTED)
             self.root.after(5000, self._check_discord)
 
         self.bg(probe, done, lambda e: done(False))
